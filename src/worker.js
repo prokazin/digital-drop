@@ -48,7 +48,7 @@ async function sellerCategories(id){
 }
 async function expanded(request,ctx){
  const diagnostics=[];let cache=null,key=null;
- try{cache=globalThis.caches?.default;key=new Request(new URL('/api/catalog-v062-cache',request.url).href);if(cache){const hit=await cache.match(key);if(hit)return hit}}catch(e){cache=null}
+ try{cache=globalThis.caches?.default;key=new Request(new URL('/api/catalog-v070-cache',request.url).href);if(cache){const hit=await cache.match(key);if(hit)return hit}}catch(e){cache=null}
  const batches=[IDS,SEEDS.slice(3,6),SEEDS.slice(6,9),SEEDS.slice(9)].filter(x=>x.length);
  const settled=await Promise.allSettled(batches.map(lookup));
  const base=settled.flatMap((v,i)=>{if(v.status==='fulfilled')return v.value;diagnostics.push('seed '+(i+1)+': '+v.reason.message);return []});
@@ -63,21 +63,62 @@ async function expanded(request,ctx){
  const selected=jobs.filter(j=>j.category>0).concat(jobs.filter(j=>j.category<=0)).slice(0,16);
  const results=await Promise.allSettled(selected.map(j=>sellerProducts(j.id,j.category)));
  const lists=results.flatMap((v,i)=>{if(v.status==='fulfilled')return [v.value];diagnostics.push('catalog '+(i+1)+': UNAVAILABLE');return []});
- const discovered=new Set();
+ const discovered=new Set(),commissions=new Map();
+ for(const list of lists){for(const p of list){const id=Number(p?.id);const rate=percent(p?.partner_comiss);if(Number.isSafeInteger(id)&&id>0&&rate!==null)commissions.set(id,rate)}}
  for(let i=0;i<100&&discovered.size<LIMIT-candidates.size;i++){for(const list of lists){const p=list[i];if(!p)continue;const id=Number(p.id??p.id_d??p.product_id);if(Number.isSafeInteger(id)&&id>0&&group(String(p.name||''))&&!candidates.has(id)&&discovered.size<LIMIT-candidates.size)discovered.add(id)}}
  const ids=[...discovered],chunks=[];for(let i=0;i<ids.length;i+=50)chunks.push(ids.slice(i,i+50));
  const fresh=await Promise.allSettled(chunks.map(lookup));
  fresh.forEach((v,i)=>{if(v.status==='fulfilled'){for(const p of v.value){const x=item(p);if(x&&discovered.has(x.id)&&candidates.size<LIMIT)candidates.set(x.id,x)}}else diagnostics.push('refresh '+(i+1)+': '+v.reason.message)});
- const products=[...candidates.values()];
- const body={version:'0.6',revision:'0.6.2',mode:'read-only-preview',source:'Digiseller',checkedAt:new Date().toISOString(),target:LIMIT,products,partial:products.length<LIMIT,sellerCatalogs:lists.length,diagnostics};
+ const products=[...candidates.values()].map(p=>({...p,commissionPercent:commissions.get(p.id)??null}));
+ const body={version:'0.6',revision:'0.7',mode:'read-only-preview',source:'Digiseller',checkedAt:new Date().toISOString(),target:LIMIT,products,partial:products.length<LIMIT,sellerCatalogs:lists.length,diagnostics};
  const res=new Response(JSON.stringify(body),{headers:{'content-type':'application/json; charset=utf-8','cache-control':'public, max-age=120','x-content-type-options':'nosniff'}});
  if(cache&&ctx?.waitUntil){try{ctx.waitUntil(cache.put(key,res.clone()).catch(()=>{}))}catch(e){}}
  return res;
 }
 
+
+function clean(v,max=4000){return typeof v==='string'?v.replace(/<[^>]*>/g,' ').replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g,'').trim().slice(0,max):''}
+function percent(v){const n=numeric(v);return n!==null&&n<=100?n:null}
+function visibleCount(v,hidden){return String(hidden)==='0'?numeric(v):null}
+function detailData(raw,id){
+ const p=raw?.product;
+ if(Number(raw?.retval)!==0||Number(p?.id)!==id||!group(clean(p?.name,240)))throw Error('DETAIL_UNAVAILABLE');
+ const st=p.statistics||{},good=visibleCount(st.good_reviews,st.good_reviews_hidden),bad=visibleCount(st.bad_reviews,st.bad_reviews_hidden);
+ return {id,name:clean(p.name,240),description:clean(p.info,12000),additional:clean(p.add_info,4000),seller:{id:Number.isSafeInteger(Number(p.seller?.id))&&Number(p.seller.id)>0?Number(p.seller.id):null,name:clean(p.seller?.name,160),rating:p.seller?.rating==null?null:(Number.isFinite(Number(p.seller.rating))?Number(p.seller.rating):null)},statistics:{good,bad,sales:visibleCount(st.sales,st.sales_hidden),refunds:visibleCount(st.refunds,st.refunds_hidden),positivePercent:good!==null&&bad!==null&&good+bad>0?Math.round(good/(good+bad)*1000)/10:null},options:Array.isArray(p.options)?p.options.slice(0,20).map(o=>({label:clean(o.label,150),required:String(o.required)==='1',variants:Array.isArray(o.variants)?o.variants.filter(v=>String(v.visible)!=='0').slice(0,25).map(v=>clean(v.text,100)).filter(Boolean):[]})).filter(o=>o.label):[],checkedAt:new Date().toISOString()};
+}
+async function details(id,lang='ru-RU'){const raw=await requestJson('https://api.digiseller.com/api/products/'+id+'/data?currency=RUB&format=json&lang='+lang);return detailData(raw,id)}
+function secure(body,status=200,headers={}){return new Response(body,{status,headers:{'cache-control':'private, no-store, max-age=0','x-content-type-options':'nosniff','x-frame-options':'DENY','referrer-policy':'no-referrer','content-security-policy':"default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'",...headers}})}
+function htmlEsc(v){return String(v??'—').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
+async function adminAuthorized(request,env){
+ if(typeof env.ADMIN_PASSWORD!=='string'||env.ADMIN_PASSWORD.length<32)return false;
+ const a=request.headers.get('authorization')||'';if(!a.startsWith('Basic ')||a.length>2048)return false;
+ let decoded;try{decoded=atob(a.slice(6))}catch(e){return false}
+ const enc=new TextEncoder();const hashes=await Promise.all([decoded,'admin:'+env.ADMIN_PASSWORD].map(v=>crypto.subtle.digest('SHA-256',enc.encode(v))));const x=new Uint8Array(hashes[0]),y=new Uint8Array(hashes[1]);let diff=0;for(let i=0;i<x.length;i++)diff|=x[i]^y[i];return diff===0;
+}
+async function adminPage(request,env,ctx){
+ if(typeof env.ADMIN_PASSWORD!=='string'||env.ADMIN_PASSWORD.length<32)return secure('Панель закрыта. Настройте ADMIN_PASSWORD в Cloudflare Secrets (минимум 32 случайных символа).',503,{'content-type':'text/plain; charset=utf-8'});
+ if(!await adminAuthorized(request,env))return secure('Требуется авторизация.',401,{'content-type':'text/plain; charset=utf-8','www-authenticate':'Basic realm="Digital Drop admin", charset="UTF-8"'});
+ if(request.method!=='GET')return secure('Method not allowed',405);
+ let catalog;try{catalog=await (await expanded(request,ctx)).json()}catch(e){return secure('Каталог временно недоступен.',502,{'content-type':'text/plain; charset=utf-8'})}
+ const items=Array.isArray(catalog.products)?catalog.products:[],url=new URL(request.url),min=url.searchParams.get('min'),minimum=min===null||min===''?null:percent(min),selected=Number(url.searchParams.get('id'));
+ const filtered=items.filter(p=>minimum===null||(p.commissionPercent!==null&&p.commissionPercent>=minimum)).sort((a,b)=>(b.commissionPercent??-1)-(a.commissionPercent??-1));
+ const money=n=>n===null||n===undefined?'—':new Intl.NumberFormat('ru-RU',{style:'currency',currency:'RUB'}).format(n);
+ let inspect='';
+ if(items.some(p=>p.id===selected)){try{const d=await details(selected);inspect='<section><h2>'+htmlEsc(d.name)+'</h2><p>Продавец: '+htmlEsc(d.seller.name||d.seller.id)+'</p><p>Рейтинг продавца: '+htmlEsc(d.seller.rating)+'</p><p>Положительные отзывы о товаре: '+htmlEsc(d.statistics.positivePercent===null?null:d.statistics.positivePercent+'%')+'</p><p>Продажи товара: '+htmlEsc(d.statistics.sales)+' · Возвраты: '+htmlEsc(d.statistics.refunds)+'</p></section>'}catch(e){inspect='<section>Подробности недоступны.</section>'}}
+ const table=filtered.map(p=>'<tr><td><a href="/admin?id='+p.id+(minimum===null?'':'&amp;min='+minimum)+'">'+htmlEsc(p.name)+'</a><small>ID '+p.id+'</small></td><td>'+htmlEsc(money(p.price))+'</td><td>'+htmlEsc(p.commissionPercent==null?'—':p.commissionPercent+'%')+'</td><td>'+htmlEsc(p.commissionPercent==null?'—':money(p.price*p.commissionPercent/100))+'</td></tr>').join('');
+ const markup='<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>DIGITAL DROP Admin v0.7</title><style>:root{color-scheme:dark}*{box-sizing:border-box}body{margin:0;background:#101322;color:#f5f2ff;font:15px system-ui}main{max-width:1100px;margin:auto;padding:20px}a{color:#c4b1ff}section{background:#1b2032;border:1px solid #343952;border-radius:14px;padding:16px;margin:12px 0}h1{font-size:26px}h2{font-size:18px}small{display:block;color:#a6afc8}table{width:100%;border-collapse:collapse;min-width:620px}th,td{text-align:left;padding:10px;border-bottom:1px solid #343952;vertical-align:top}input,button{font:inherit;padding:9px;border-radius:8px;background:#282c43;color:white;border:1px solid #4a506c}.scroll{overflow:auto}p{line-height:1.55}.stats{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.stats div{padding:10px;background:#252943;border-radius:10px}.stats strong{display:block;font-size:22px}</style><main><a href="/">← Витрина</a><h1>DIGITAL DROP / Admin v0.7</h1><p>Закрытый тестовый режим. Только чтение. Продажи и выплаты отключены.</p><section class="stats"><div>Товаров<strong>'+items.length+'</strong></div><div>Известная базовая комиссия<strong>'+items.filter(p=>p.commissionPercent!==null).length+'</strong></div><div>Продажи проекта<strong>—</strong></div><div>Начислено<strong>—</strong></div></section><p>Обновлено: '+htmlEsc(catalog.checkedAt)+'. Комиссия из каталога продавца — базовая, не индивидуальная. Расчёт приблизительный, не начисленный доход.</p><form method="get" action="/admin"><label>Минимальная комиссия, % <input name="min" type="number" min="0" max="100" step="0.1" value="'+htmlEsc(minimum??'')+'"></label> <button>Фильтр</button> <a href="/admin">Сбросить</a></form>'+inspect+'<section class="scroll"><table><thead><tr><th>Товар</th><th>Цена</th><th>Базовая комиссия</th><th>Расчёт за покупку</th></tr></thead><tbody>'+table+'</tbody></table></section></main></html>';
+ return secure(markup,200,{'content-type':'text/html; charset=utf-8'});
+}
+
 export default {async fetch(request,env,ctx){
  const url=new URL(request.url);
- if(url.pathname==='/api/catalog'){if(request.method!=='GET')return json({error:'Method not allowed'},405);try{return await expanded(request,ctx)}catch(e){return json({version:'0.6',error:'CATALOG_UNAVAILABLE',diagnostics:[String(e.message).slice(0,400)],revision:'0.6.2'},502)}}
+ if(url.pathname==='/admin'||url.pathname==='/admin/')return adminPage(request,env,ctx);
+ if(url.pathname.startsWith('/api/product/')){
+  if(request.method!=='GET')return json({error:'Method not allowed'},405);
+  const match=url.pathname.match(/^\/api\/product\/([1-9][0-9]{0,9})$/);if(!match)return json({error:'Invalid product ID'},400);
+  try{const id=Number(match[1]);return json({version:'0.7',product:await details(id,url.searchParams.get('lang')==='en-US'?'en-US':'ru-RU')})}catch(e){return json({error:'DETAIL_UNAVAILABLE'},502)}
+ }
+ if(url.pathname==='/api/catalog'){if(request.method!=='GET')return json({error:'Method not allowed'},405);try{return await expanded(request,ctx)}catch(e){return json({version:'0.6',error:'CATALOG_UNAVAILABLE',diagnostics:[String(e.message).slice(0,400)],revision:'0.7'},502)}}
  if(url.pathname!=='/api/digiseller-preview')return env.ASSETS.fetch(request);
  if(request.method!=='GET')return json({error:'Method not allowed'},405);
  const attempts=[];
