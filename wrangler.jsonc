@@ -2,6 +2,8 @@
   "name": "digital-drop",
   "compatibility_date": "2026-12-05",
   "assets": {
-    "directory": "./public"
-  }
+    "directory": "./public",
+    "binding": "ASSETS"
+  },
+  "main": "src/worker.js"
 }
