@@ -1,0 +1,110 @@
+{
+  "version": 1,
+  "mode": "demo",
+  "products": [
+    {
+      "name": "Steam Gift Card",
+      "detail": "20 USD",
+      "cat": "cards",
+      "region": "US",
+      "price": 20,
+      "color": "#17446c",
+      "id": "steam-us20",
+      "art": 0,
+      "platform": "Steam",
+      "currency": "EUR",
+      "demo": true
+    },
+    {
+      "name": "Xbox Game Pass Ultimate",
+      "detail": "1 month",
+      "cat": "subs",
+      "region": "EU",
+      "price": 15,
+      "color": "#195a3e",
+      "id": "xbox-eu1m",
+      "art": 1,
+      "platform": "Xbox",
+      "currency": "EUR",
+      "demo": true
+    },
+    {
+      "name": "World of Warcraft",
+      "detail": "60 days",
+      "cat": "subs",
+      "region": "EU",
+      "price": 30,
+      "color": "#62432d",
+      "id": "wow-eu60d",
+      "art": 2,
+      "platform": "Warcraft",
+      "currency": "EUR",
+      "demo": true
+    },
+    {
+      "name": "PlayStation Store",
+      "detail": "25 EUR",
+      "cat": "cards",
+      "region": "EU",
+      "price": 25,
+      "color": "#283e93",
+      "id": "ps-eu25",
+      "art": 3,
+      "platform": "PlayStation",
+      "currency": "EUR",
+      "demo": true
+    },
+    {
+      "name": "Roblox Gift Card",
+      "detail": "10 USD",
+      "cat": "cards",
+      "region": "US",
+      "price": 10,
+      "color": "#6a3248",
+      "id": "roblox-us10",
+      "art": 4,
+      "platform": "Roblox",
+      "currency": "EUR",
+      "demo": true
+    },
+    {
+      "name": "Minecraft: Java & Bedrock",
+      "detail": "PC",
+      "cat": "games",
+      "region": "Global",
+      "price": 30,
+      "color": "#315f4c",
+      "id": "minecraft-global",
+      "art": 5,
+      "platform": "Minecraft",
+      "currency": "EUR",
+      "demo": true
+    },
+    {
+      "name": "Discord Nitro",
+      "detail": "1 month",
+      "cat": "subs",
+      "region": "Global",
+      "price": 10,
+      "color": "#4b4996",
+      "id": "discord-global1m",
+      "art": 6,
+      "platform": "Discord",
+      "currency": "EUR",
+      "demo": true
+    },
+    {
+      "name": "Nintendo eShop",
+      "detail": "20 EUR",
+      "cat": "cards",
+      "region": "EU",
+      "price": 20,
+      "color": "#a22c45",
+      "id": "nintendo-eu20",
+      "art": 7,
+      "platform": "Nintendo",
+      "currency": "EUR",
+      "demo": true
+    }
+  ]
+}
