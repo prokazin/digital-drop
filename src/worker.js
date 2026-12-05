@@ -34,10 +34,21 @@ async function lookup(ids){
  }
  throw Error('LOOKUP '+errors.join(','));
 }
-async function sellerProducts(id){const q=new URLSearchParams({seller_id:String(id),category_id:'-3',page:'1',rows:'100',currency:'RUR',lang:'ru-RU'});return rows(await requestJson('https://api.digiseller.com/api/shop/products?'+q))}
+async function sellerProducts(id,category){const q=new URLSearchParams({seller_id:String(id),category_id:String(category),page:'1',rows:'100',currency:'RUR',lang:'ru-RU'});return rows(await requestJson('https://api.digiseller.com/api/shop/products?'+q))}
+async function sellerCategories(id){
+ const raw=await requestJson('https://api.digiseller.com/api/categories?seller_id='+id+'&category_id=0&lang=ru-RU');
+ if(Number(raw?.retval)!==0||!Array.isArray(raw.category))throw Error('CATEGORY_FORMAT');
+ const found=new Map();
+ function walk(node,depth=0){if(!node||depth>5)return;if(Array.isArray(node)){for(const n of node)walk(n,depth+1);return}if(typeof node!=='object')return;
+ const category=Number(node.id),name=typeof node.name==='string'?node.name:'';if(Number.isSafeInteger(category)&&category>0&&name)found.set(category,{category,name});
+ if(node.sub)walk(node.sub,depth+1);
+ }
+ walk(raw.category);
+ return [...found.values()].filter(x=>group(x.name)||/игры|подписки|подарочн|gift card|game/i.test(x.name)).slice(0,3).map(x=>x.category);
+}
 async function expanded(request,ctx){
  const diagnostics=[];let cache=null,key=null;
- try{cache=globalThis.caches?.default;key=new Request(new URL('/api/catalog-v061-cache',request.url).href);if(cache){const hit=await cache.match(key);if(hit)return hit}}catch(e){cache=null}
+ try{cache=globalThis.caches?.default;key=new Request(new URL('/api/catalog-v062-cache',request.url).href);if(cache){const hit=await cache.match(key);if(hit)return hit}}catch(e){cache=null}
  const batches=[IDS,SEEDS.slice(3,6),SEEDS.slice(6,9),SEEDS.slice(9)].filter(x=>x.length);
  const settled=await Promise.allSettled(batches.map(lookup));
  const base=settled.flatMap((v,i)=>{if(v.status==='fulfilled')return v.value;diagnostics.push('seed '+(i+1)+': '+v.reason.message);return []});
@@ -46,15 +57,19 @@ async function expanded(request,ctx){
  if(!candidates.size)throw Error('NO_PRODUCTS; '+diagnostics.join(' / '));
  // Base prices are already from the exact product lookup. Never discard them if discovery fails.
  const sellers=[...new Set(base.map(p=>Number(p.id_seller??p.seller_id??p.seller?.id)).filter(x=>Number.isSafeInteger(x)&&x>0))].slice(0,4);
- const results=await Promise.allSettled(sellers.map(sellerProducts));
- const lists=results.flatMap((v,i)=>{if(v.status==='fulfilled')return [v.value];diagnostics.push('seller '+(i+1)+': '+( /^HTTP_\d+$|^FORMAT$|^API_ERROR$/.test(v.reason.message)?v.reason.message:'UNAVAILABLE'));return []});
+ const catResults=await Promise.allSettled(sellers.map(sellerCategories));
+ const jobs=sellers.flatMap((id,i)=>{const v=catResults[i];if(v.status==='rejected')diagnostics.push('categories '+(i+1)+': UNAVAILABLE');return [...new Set([0,-3,...(v.status==='fulfilled'?v.value:[])])].map(category=>({id,category}))});
+ // Bound outgoing requests, and prioritize category lists rather than promotional labels.
+ const selected=jobs.filter(j=>j.category>0).concat(jobs.filter(j=>j.category<=0)).slice(0,16);
+ const results=await Promise.allSettled(selected.map(j=>sellerProducts(j.id,j.category)));
+ const lists=results.flatMap((v,i)=>{if(v.status==='fulfilled')return [v.value];diagnostics.push('catalog '+(i+1)+': UNAVAILABLE');return []});
  const discovered=new Set();
- for(let i=0;i<100&&discovered.size<LIMIT-candidates.size;i++){for(const list of lists){const p=list[i];if(!p)continue;const id=Number(p.id??p.id_d??p.product_id);if(Number.isSafeInteger(id)&&id>0&&!candidates.has(id)&&discovered.size<LIMIT-candidates.size)discovered.add(id)}}
- const ids=[...discovered],chunks=[];for(let i=0;i<ids.length;i+=25)chunks.push(ids.slice(i,i+25));
+ for(let i=0;i<100&&discovered.size<LIMIT-candidates.size;i++){for(const list of lists){const p=list[i];if(!p)continue;const id=Number(p.id??p.id_d??p.product_id);if(Number.isSafeInteger(id)&&id>0&&group(String(p.name||''))&&!candidates.has(id)&&discovered.size<LIMIT-candidates.size)discovered.add(id)}}
+ const ids=[...discovered],chunks=[];for(let i=0;i<ids.length;i+=50)chunks.push(ids.slice(i,i+50));
  const fresh=await Promise.allSettled(chunks.map(lookup));
  fresh.forEach((v,i)=>{if(v.status==='fulfilled'){for(const p of v.value){const x=item(p);if(x&&discovered.has(x.id)&&candidates.size<LIMIT)candidates.set(x.id,x)}}else diagnostics.push('refresh '+(i+1)+': '+v.reason.message)});
  const products=[...candidates.values()];
- const body={version:'0.6',revision:'0.6.1',mode:'read-only-preview',source:'Digiseller',checkedAt:new Date().toISOString(),target:LIMIT,products,partial:products.length<LIMIT,sellerCatalogs:lists.length,diagnostics};
+ const body={version:'0.6',revision:'0.6.2',mode:'read-only-preview',source:'Digiseller',checkedAt:new Date().toISOString(),target:LIMIT,products,partial:products.length<LIMIT,sellerCatalogs:lists.length,diagnostics};
  const res=new Response(JSON.stringify(body),{headers:{'content-type':'application/json; charset=utf-8','cache-control':'public, max-age=120','x-content-type-options':'nosniff'}});
  if(cache&&ctx?.waitUntil){try{ctx.waitUntil(cache.put(key,res.clone()).catch(()=>{}))}catch(e){}}
  return res;
@@ -62,7 +77,7 @@ async function expanded(request,ctx){
 
 export default {async fetch(request,env,ctx){
  const url=new URL(request.url);
- if(url.pathname==='/api/catalog'){if(request.method!=='GET')return json({error:'Method not allowed'},405);try{return await expanded(request,ctx)}catch(e){return json({version:'0.6',error:'CATALOG_UNAVAILABLE',diagnostics:[String(e.message).slice(0,400)],revision:'0.6.1'},502)}}
+ if(url.pathname==='/api/catalog'){if(request.method!=='GET')return json({error:'Method not allowed'},405);try{return await expanded(request,ctx)}catch(e){return json({version:'0.6',error:'CATALOG_UNAVAILABLE',diagnostics:[String(e.message).slice(0,400)],revision:'0.6.2'},502)}}
  if(url.pathname!=='/api/digiseller-preview')return env.ASSETS.fetch(request);
  if(request.method!=='GET')return json({error:'Method not allowed'},405);
  const attempts=[];
